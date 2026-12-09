@@ -100,6 +100,15 @@ work, not `scout`'s own narrower surface.
 > consulted were not measured (attached to all 240 sweep runs, called by none). Controls
 > are session-wide — `/advisor off`, or `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`; per-agent
 > suppression is impossible, as the advisor is server-side and skips the tool filter.
+>
+> **Cost, measured (2026-12-09):** in real sessions a Sonnet-tier agent consulted a Fable
+> advisor in 41% of its runs, at about $1.30 a consult, which roughly doubled `drafter`'s
+> cost (`evals/facts-2026-12-09.md`). So the five tiers below the orchestrator are told not
+> to call it and to hand a question up instead — a `NEEDS_GUIDANCE` block that the
+> orchestrator answers from its own context, or with its own advisor when an escalation
+> predicate fires (`skills/delegate/references/guidance-handoff.md`). That is a prompt rule:
+> the advisor stays attached and nothing here can remove it, so `/intelligent-delegate:audit`
+> itemises every consult and flags a tier that made one.
 
 The aliases resolve to `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and
 `claude-fable-5-1`; Fable is deliberately not offered as a tier (the skill body says when

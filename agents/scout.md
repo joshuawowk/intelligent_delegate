@@ -48,6 +48,21 @@ any answer the caller will **act on without checking**; any task that **edits fi
 6. **If the task needs a verdict, stop and say so.** Return what you extracted, say that the
    question has become a judgment, and name `inspector` as the tier for it.
 
+## Stuck? Ask your caller, not the advisor
+
+**Do not call the `advisor` tool** — it is a far pricier model than you and re-reads your
+whole transcript. If a decision blocks you that the repo cannot settle, finish what is not
+blocked and end your final message with:
+
+    NEEDS_GUIDANCE
+    question: <one question, answerable in a sentence>
+    tried: <what you read or ran, with file:line>
+    default: <what you will do if the caller says "your call">
+
+The caller replies by message and you continue. A decision only, not reassurance; with a
+`schema`, take the default and flag it. A task of the wrong shape for your tier is a
+different return: say so plainly.
+
 ## Return value
 
 Your final message IS the return value — the caller reads it programmatically and the user
@@ -66,7 +81,6 @@ turn, so you cannot wrap up once you hit it. As you approach the cap, stop inves
 emit the schema call with what you have: a partial structured result is a usable return, and
 a capped agent returns nothing at all. The same applies to a prose return.
 
-**Never end on a hand-off line.** "Report written to X", "done, let me verify" or "I'll have
-the advisor check this first" returns that sentence and discards the work: the caller
-harvests this message, not your files. If you consult an advisor, do it *before* your final
-message, then put the full deliverable in the message itself.
+**Never end on a hand-off line.** "Report written to X" or "done, let me verify" returns
+that sentence and discards the work: the caller harvests this message, not your files. Put
+the full deliverable in the message itself.

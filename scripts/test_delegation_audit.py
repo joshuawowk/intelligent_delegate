@@ -3,7 +3,9 @@
 
 Builds a small synthetic transcript in a temp dir — an Opus orchestrator, two Sonnet
 subagents (one tiered, one untiered), two background notifications and one cache
-rebuild — and checks the arithmetic and the findings against hand-computed values.
+rebuild — and checks the arithmetic and the findings against hand-computed values. The
+tiered worker makes one Fable 5.2 advisor consult and hands a question up; a second
+transcript has a worker that does neither, and a third a worker that only hands up.
 """
 import json
 import os
@@ -20,7 +22,15 @@ def usage(inp=0, w5=0, w1=0, read=0, out=0):
             "cache_read_input_tokens": read, "output_tokens": out}
 
 
-def asst(mid, model, u, t, effort="xhigh", content=None, advisor=None):
+def consult(model="claude-fable-5-2", inp=50_000, out=2_000):
+    """One usage.iterations[] entry the way the API reports an advisor consult."""
+    return {"type": "advisor_message", "model": model, "input_tokens": inp, "output_tokens": out,
+            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+
+
+def asst(mid, model, u, t, effort="xhigh", content=None, advisor=None, iterations=None):
+    if iterations:
+        u = dict(u, iterations=[{"type": "message", "input_tokens": 1, "output_tokens": 1}] + iterations)
     r = {"type": "assistant", "timestamp": t, "effort": effort,
          "message": {"id": mid, "model": model, "usage": u, "content": content or [{"type": "text", "text": "x"}]}}
     if advisor:
@@ -56,7 +66,11 @@ def build(tmp):
                            ("b", {"agentType": "general-purpose", "description": "untiered"}, "xhigh")):
         with open(os.path.join(sub_dir, "agent-%s.jsonl" % aid), "w") as fh:
             fh.write(json.dumps(asst("s%s1" % aid, S, usage(inp=3, w5=10_000, out=2_000), "2026-10-22T00:01:00Z", effort=eff, advisor=O)) + "\n")
-            fh.write(json.dumps(asst("s%s2" % aid, S, usage(inp=3, read=10_000, out=1_000), "2026-10-22T00:02:00Z", effort=eff, advisor=O)) + "\n")
+            extra = {}
+            if aid == "a":      # the tiered worker consults the advisor once, then hands a question up
+                extra = {"iterations": [consult()],
+                         "content": [{"type": "text", "text": "Did the rest.\n\nNEEDS_GUIDANCE\nquestion: which one?\ndefault: A"}]}
+            fh.write(json.dumps(asst("s%s2" % aid, S, usage(inp=3, read=10_000, out=1_000), "2026-10-22T00:02:00Z", effort=eff, advisor=O, **extra)) + "\n")
         with open(os.path.join(sub_dir, "agent-%s.meta.json" % aid), "w") as fh:
             json.dump(meta, fh)
     return main
@@ -80,11 +94,21 @@ def main():
         m3 = (5 * 4 + 150_000 * 5 + 60_000 * 0.20 + 500 * 20) / 1e6
         # Sonnet 5.5: in 2, w5 2.5, read 0.10, out 10
         sub = ((3 * 2 + 10_000 * 2.5 + 2_000 * 10) + (3 * 2 + 10_000 * 0.10 + 1_000 * 10)) / 1e6
+        # Fable 5.2: in 8, out 40 ($/MTok). One consult of 50K in, 2K out.
+        adv = (50_000 * 8 + 2_000 * 40) / 1e6
+        row = {r["agentType"]: r for r in a["subagents"]}
         checks = [
             ("orchestrator requests dedupe by message id", o["requests"] == 3),
             ("orchestrator cost", close(o["cost"], round(m1 + m2 + m3, 4))),
-            ("subagent cost each", all(close(r["cost"], round(sub, 4)) for r in a["subagents"])),
-            ("total", close(a["estimated_total_usd"], round(m1 + m2 + m3 + 2 * sub, 4))),
+            ("subagent model cost each, consult not in the top-level usage", all(close(r["cost"], round(sub, 4)) for r in a["subagents"])),
+            ("total includes the consult", close(a["estimated_total_usd"], round(m1 + m2 + m3 + 2 * sub + adv, 4))),
+            ("one consult itemised", a["advisor"]["consults"] == 1),
+            ("consult priced at Fable 5.2 rates, not the agent's", close(a["advisor"]["cost"], round(adv, 4))),
+            ("consult lands on the worker, not the general-purpose agent",
+             row["intelligent-delegate:worker"]["consults"] == 1 and row["general-purpose"]["consults"] == 0),
+            ("worker advisor cost", close(row["intelligent-delegate:worker"]["advisor_cost"], round(adv, 4))),
+            ("one NEEDS_GUIDANCE hand-up counted", row["intelligent-delegate:worker"]["handups"] == 1),
+            ("orchestrator made no consult", o["consults"] == 0),
             ("notifications count task-notifications only", o["notifications"] == 2),
             ("one cache rebuild", o["cache_rebuilds"] == 1),
             ("both Agent tool_use blocks counted", o["agent_calls"] == 2),
@@ -92,7 +116,8 @@ def main():
         ]
         codes = {f["code"] for f in a["findings"]}
         for code in ("orchestrator-heavy", "large-orchestrator-context", "notification-wakeups",
-                     "cache-rebuilds", "untiered-subagents", "inherited-effort", "advisor-above-tier"):
+                     "cache-rebuilds", "untiered-subagents", "inherited-effort", "advisor-above-tier",
+                     "advisor-consults", "subagent-consulted-advisor"):
             checks.append(("finding " + code, code in codes))
         checks.append(("no session-model-fanout finding: no subagent ran Opus", "session-model-fanout" not in codes))
 
@@ -104,6 +129,83 @@ def main():
         checks.append(("fast mode doubles Opus 5.5 cache reads", close(da.cost_of("claude-opus-5-5", fu), 0.40)))
         checks.append(("unknown model prices as None", da.cost_of("some-other-model", hu) is None))
         checks.append(("[1m] suffix is canonicalised", da.canonical("claude-opus-5-5[1m]") == "claude-opus-5-5"))
+
+        S = "claude-sonnet-5-5"
+        # One API response streamed over two records: the first carries a provisional output_tokens
+        # and no consult, the last the final count and the consult. The last record must win.
+        stream = os.path.join(tmp, "stream")
+        os.makedirs(os.path.join(stream, "sess", "subagents"))
+        with open(os.path.join(stream, "sess.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("z0", "claude-opus-5-5", usage(inp=1, read=1_000, out=10), "2026-10-22T00:00:00Z")) + "\n")
+        with open(os.path.join(stream, "sess", "subagents", "agent-w.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("zw1", S, usage(inp=1, w5=500, out=5), "2026-10-22T00:00:30Z", effort="medium",
+                                     content=[{"type": "thinking", "thinking": "..."}])) + "\n")
+            fh.write(json.dumps(asst("zw1", S, usage(inp=1, w5=500, out=818), "2026-10-22T00:00:40Z", effort="medium",
+                                     iterations=[consult()],
+                                     content=[{"type": "tool_use", "name": "Bash", "id": "z", "input": {}}])) + "\n")
+        with open(os.path.join(stream, "sess", "subagents", "agent-w.meta.json"), "w") as fh:
+            json.dump({"agentType": "intelligent-delegate:worker"}, fh)
+        zm, zs = da.load(os.path.join(stream, "sess.jsonl"))
+        za = da.analyse(zm, zs)
+        zrow = za["subagents"][0]
+        checks.append(("streamed message: the last record's output_tokens counts", zrow["output"] == 818))
+        checks.append(("streamed message: a consult on the last record is found", zrow["consults"] == 1))
+        checks.append(("streamed message: still one request", zrow["requests"] == 1))
+        checks.append(("streamed message: wall time still starts at the first record", zrow["wall_s"] == 10.0))
+
+        # A worker that neither consults nor hands up: neither finding may fire.
+        quiet = os.path.join(tmp, "quiet")
+        os.makedirs(os.path.join(quiet, "sess", "subagents"))
+        with open(os.path.join(quiet, "sess.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("q1", "claude-opus-5-5", usage(inp=1, read=1_000, out=10), "2026-10-22T00:00:00Z")) + "\n")
+        with open(os.path.join(quiet, "sess", "subagents", "agent-w.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("qw1", S, usage(inp=1, w5=500, out=50), "2026-10-22T00:00:30Z", effort="medium")) + "\n")
+        with open(os.path.join(quiet, "sess", "subagents", "agent-w.meta.json"), "w") as fh:
+            json.dump({"agentType": "intelligent-delegate:worker"}, fh)
+        qm, qs = da.load(os.path.join(quiet, "sess.jsonl"))
+        qa = da.analyse(qm, qs)
+        qcodes = {f["code"] for f in qa["findings"]}
+        checks.append(("a quiet worker raises no consult or hand-up finding",
+                       not qcodes & {"advisor-consults", "subagent-consulted-advisor", "handups"}))
+        checks.append(("no consults means advisor cost 0", qa["advisor"]["consults"] == 0 and qa["advisor"]["cost"] == 0))
+
+        # A worker that hands up without consulting: the good outcome, reported as such.
+        hand = os.path.join(tmp, "hand")
+        os.makedirs(os.path.join(hand, "sess", "subagents"))
+        with open(os.path.join(hand, "sess.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("h1", "claude-opus-5-5", usage(inp=1, read=1_000, out=10), "2026-10-22T00:00:00Z")) + "\n")
+        with open(os.path.join(hand, "sess", "subagents", "agent-w.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("hw1", S, usage(inp=1, w5=500, out=50), "2026-10-22T00:00:30Z", effort="medium",
+                                     content=[{"type": "text", "text": "NEEDS_GUIDANCE\nquestion: q\ndefault: d"}])) + "\n")
+        with open(os.path.join(hand, "sess", "subagents", "agent-w.meta.json"), "w") as fh:
+            json.dump({"agentType": "intelligent-delegate:drafter"}, fh)
+        hm, hs = da.load(os.path.join(hand, "sess.jsonl"))
+        hcodes = {f["code"] for f in da.analyse(hm, hs)["findings"]}
+        checks.append(("a hand-up with no consult is reported as a hand-up", "handups" in hcodes and "subagent-consulted-advisor" not in hcodes))
+
+        # A builder (inherit tier) may consult: the hand-up rule does not apply to it.
+        bld = os.path.join(tmp, "bld")
+        os.makedirs(os.path.join(bld, "sess", "subagents"))
+        with open(os.path.join(bld, "sess.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("b0", "claude-opus-5-5", usage(inp=1, read=1_000, out=10), "2026-10-22T00:00:00Z")) + "\n")
+        with open(os.path.join(bld, "sess", "subagents", "agent-w.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("bw1", "claude-opus-5-5", usage(inp=1, w5=500, out=50), "2026-10-22T00:00:30Z", iterations=[consult()])) + "\n")
+        with open(os.path.join(bld, "sess", "subagents", "agent-w.meta.json"), "w") as fh:
+            json.dump({"agentType": "intelligent-delegate:builder"}, fh)
+        bm, bs = da.load(os.path.join(bld, "sess.jsonl"))
+        bcodes = {f["code"] for f in da.analyse(bm, bs)["findings"]}
+        checks.append(("a builder's consult is counted but is not a rule breach",
+                       "advisor-consults" in bcodes and "subagent-consulted-advisor" not in bcodes))
+
+        # An advisor model with no price: the consult is counted, not priced at a guess, and nothing raises.
+        mys = os.path.join(tmp, "mys")
+        os.makedirs(os.path.join(mys, "sess", "subagents"))
+        with open(os.path.join(mys, "sess.jsonl"), "w") as fh:
+            fh.write(json.dumps(asst("y0", "claude-opus-5-5", usage(inp=1, read=1_000, out=10), "2026-10-22T00:00:00Z",
+                                     iterations=[consult(model="claude-mystery-9")])) + "\n")
+        ym, ys = da.load(os.path.join(mys, "sess.jsonl"))
+        ya = da.analyse(ym, ys)
+        checks.append(("an unpriced advisor model is counted and priced at zero", ya["advisor"]["consults"] == 1 and ya["advisor"]["cost"] == 0))
 
         # A model missing from PRICES must be reported, not silently priced at $0.
         with open(os.path.join(tmp, "odd.jsonl"), "w") as fh:

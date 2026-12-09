@@ -11,6 +11,53 @@ synced copy stayed at its 2026-10-09 state through every later merge. With no `v
 the commit SHA is the version, so each merge to `main` ships. Headings here name releases;
 `claude plugin validate --strict` now warns on the missing field by design.
 
+## Unreleased — hand questions up, not to the advisor
+
+Sonnet agents consulted the session advisor, which was Fable, in 41% of their runs. The
+advisor is attached to every subagent and nothing in a definition can remove it, so the
+consult was the agent's own call and it cost about $1.30 each: about as much as the agent's
+own work on `drafter` (`evals/facts-2026-12-09.md`).
+
+**Changed**:
+
+- `worker`, `drafter`, `inspector`, `mechanical`, `scout`: "Stuck? Ask your caller, not the
+  advisor". The tier does not call the advisor; on a decision the repo cannot settle it
+  finishes what is unblocked and ends with a `NEEDS_GUIDANCE` block (`question`, `tried`,
+  `default`). The old closing line, "If you consult an advisor, do it *before* your final
+  message", is gone from them. `builder`, `reviewer` and `judge` are unchanged: they run at
+  the orchestrator's tier or above, so a hand-up buys nothing.
+- `SKILL.md` → "When an agent hands up a question": answer from what you hold, then from
+  your own advisor only when an escalation predicate fires, then the agent's `default`;
+  always `SendMessage` the same agent; a second hand-up means the wrong tier. New anti-pattern
+  21. Full reasoning, the cost table and the break-even in
+  `references/guidance-handoff.md`: the chain is cheaper than a direct consult only while
+  the orchestrator escalates fewer than about four hand-ups in ten, because its advisor
+  reads about twice the context the agent's would.
+
+**Fixed**:
+
+- `scripts/delegation_audit.py` counted a message's usage from its **first** record. The
+  final `output_tokens` and any advisor consult arrive on the **last**: in the measured
+  sessions 2,414 messages had a different output count and 134 hid a consult. The last
+  record now wins.
+- The audit never itemised advisor consults, and its docstring said the transcript could not.
+  `usage.iterations[]` entries of type `advisor_message` carry them. They are now priced
+  at the advisor's rates, shown per agent, included in the total and the orchestrator
+  share, and raised as `advisor-consults` and, for a Sonnet or Haiku tier that made one,
+  `subagent-consulted-advisor`. Without them a Fable-advised session read about a third low.
+  Fable 5.2 and Fable 5 added to `PRICES`.
+
+**Measured** (`evals/facts-2026-12-09.md`): per-tier consult rate and cost, wake-up and
+resume costs, the break-even. The audit and an independent count agree on consults for
+`drafter`, `inspector`, `worker`, `builder` and `reviewer` (207, 41, 37, 117, 61).
+
+**Not yet verified live.** `evals/probe_consult.py` (a fixed destructive-decision brief, a
+new arm and a baseline arm, consults read from the subagent's own transcript, an optional
+`SendMessage` resume phase) is written and its judging logic is self-tested, but its first
+live run was refused on 2026-12-09 by the account's weekly usage limit. Until it runs, the
+rule is untested against a real model, and a model can ignore a prompt rule. Compare
+`delegation_audit.py` output on real sessions against the baseline.
+
 ## 0.5.0 — 2026-10-22
 
 0.4.0 tiered subagents correctly in the first real sessions audited after it shipped, and
