@@ -103,6 +103,11 @@ fires an escalation predicate is a reason to re-run that one item on `builder` o
 
 ## What this does not do
 
+- **It is not shown to reduce consults.** `evals/probe_consult.py` showed the block is
+  produced when a task is blocked, withheld when it is not, and answerable by `SendMessage`.
+  On a blocked brief the old text also stopped and asked, in prose, without consulting: the
+  rule changed the form of the stop, not whether it happened. A consult is about 2 per 100
+  requests, so a short probe cannot show it fall; real sessions can.
 - **It does not remove the advisor.** The advisor is attached server-side and no definition,
   hook or permission rule reaches it. This is a prompt rule, and a model can ignore it.
   Check it: `scripts/delegation_audit.py` itemises every consult per agent and flags a

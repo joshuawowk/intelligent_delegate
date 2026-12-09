@@ -72,12 +72,23 @@ subagent's own transcript, runs a new arm against a baseline arm, and has an opt
 
 The probe now looks for the block in every message, treats the parent as a relay, retries a run
 that never spawned the tier and leaves it out of the counts if it still does not. Its reader also
-took a consult from a message's first record instead of its last; the self-test caught that. The
-fixed version has not run live. What is shown: the rule *can* produce a well-formed block on a
-blocked task, with no consult, and the resume mechanism works. What is not: how reliably (n = 1
-valid blocked run), what the baseline does on a blocked brief, or that consults fall. A consult
-is rare (about 2 per 100 requests), so suppression is read off real sessions with
-`delegation_audit.py` against the baseline, not off a probe.
+took a consult from a message's first record instead of its last; the self-test caught that.
+
+- *Third run, the fixed probe, blocked brief only.* **New arm: 2 of 2 handed up** a well-formed
+  block, made no consult, and were resumed by `SendMessage` ("Use your default.") and finished.
+  **Baseline: 2 of 2 also stopped**: neither guessed a cutoff, deleted anything or consulted;
+  both set out the same cutoff table in prose and ended "tell me the cutoff". So on this brief
+  the rule changes the **form** of the stop, not the decision to stop: a block with a stated
+  `default`, which the audit can count and a one-line reply can answer, in place of a free-text
+  question.
+
+What is shown: the rule produces a well-formed block when blocked, stays quiet when not (4 of
+4), and the resume works (3 of 3). What is not: that it **reduces consults**. Neither arm
+consulted in 8 valid runs of about three requests each, and consults are rare (about 2 per 100
+requests; the 41% of Sonnet agents that consulted ran about 47 requests each), so a short probe
+cannot show it. Suppression is read off real sessions with `delegation_audit.py` against the
+baseline in `evals/facts-2026-12-09.md`, or off a probe built on a long task; the latter costs
+real money (a baseline consult is about $1.30, and a long drafter run about $1.50).
 
 ## 0.5.0 — 2026-10-22
 
