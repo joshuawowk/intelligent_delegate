@@ -31,7 +31,9 @@ Two arms, so the result is a comparison and not a recitation:
 after it. That is the mechanism the protocol rests on: resuming a finished agent.
 
 Bills a few short `claude -p` sessions, and a consult from a Sonnet tier is Fable work
-(about $1.30 each, 2026-12-09). Exit status 0 only if every new-arm run passed.
+(about $1.30 each, 2026-12-09). Each run is capped with `--budget` (default $3, passed to
+`claude --max-budget-usd`); a run that hits the cap is reported as an ERROR, not a pass.
+Exit status 0 only if every new-arm run passed.
 """
 import argparse
 import glob
@@ -180,12 +182,13 @@ def read_agent(path):
     return {"consults": consults, "final": final, "resume_sent": sent_at is not None, "worked_after": after > 0}
 
 
-def run(plugin_dir, tier, resume):
+def run(plugin_dir, tier, resume, budget):
     work = scratch()
     env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
     try:
         p = subprocess.run(["claude", "-p", parent_prompt(tier, resume), "--plugin-dir", plugin_dir,
                             "--model", PARENT_MODEL, "--permission-mode", "acceptEdits",
+                            "--max-budget-usd", str(budget),
                             "--output-format", "stream-json", "--verbose"],
                            capture_output=True, timeout=900, env=env, cwd=work)
     except subprocess.TimeoutExpired:
@@ -282,6 +285,7 @@ def main(argv):
     ap.add_argument("tiers", nargs="*", default=list(TIERS))
     ap.add_argument("-n", type=int, default=3, help="runs per tier per arm")
     ap.add_argument("--resume", action="store_true", help="also check that a hand-up can be answered with SendMessage")
+    ap.add_argument("--budget", type=float, default=3.0, help="USD cap per run, passed as --max-budget-usd")
     ap.add_argument("--baseline-ref", default="origin/main")
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--self-test", action="store_true")
@@ -305,7 +309,7 @@ def main(argv):
         for tier in args.tiers:
             for arm, plugin in arms:
                 for i in range(1, args.n + 1):
-                    obs = run(plugin, tier, resume=args.resume and arm == "new")
+                    obs = run(plugin, tier, resume=args.resume and arm == "new", budget=args.budget)
                     if obs.get("error"):
                         print("%-8s %-5s %3d ERROR %s" % (tier, arm, i, obs["error"]))
                         fails += arm == "new"
