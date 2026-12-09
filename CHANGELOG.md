@@ -51,12 +51,19 @@ own work on `drafter` (`evals/facts-2026-12-09.md`).
 resume costs, the break-even. The audit and an independent count agree on consults for
 `drafter`, `inspector`, `worker`, `builder` and `reviewer` (207, 41, 37, 117, 61).
 
-**Not yet verified live.** `evals/probe_consult.py` (a fixed destructive-decision brief, a
-new arm and a baseline arm, consults read from the subagent's own transcript, an optional
-`SendMessage` resume phase) is written and its judging logic is self-tested, but its first
-live run was refused on 2026-12-09 by the account's weekly usage limit. Until it runs, the
-rule is untested against a real model, and a model can ignore a prompt rule. Compare
-`delegation_audit.py` output on real sessions against the baseline.
+**Live verification, partial.** `evals/probe_consult.py` reads consults and hand-ups from the
+subagent's own transcript, runs a new arm against a baseline arm, and has an optional
+`SendMessage` resume phase; its judging logic is self-tested. The first live run
+(2026-12-09, `drafter`, one run per arm, API key) came back with no consult in either arm and
+no hand-up in either, scored a FAIL on the new arm — and the transcripts showed why. The
+single brief let both arms take a reversible route (copy the file somewhere the brief did not
+forbid, migrate, flag the loss), which is the protocol working, not failing. The probe now
+has two briefs: **blocked** (no reversible route, and a cutoff only the caller can set; must
+hand up, must not consult) and **unblocked** (must not hand up, must not consult), and prints
+the agent's final message on a failure. That version has not run live. Until it does, whether
+the rule produces a well-formed block when blocked is untested, and so is the `SendMessage`
+resume; a consult is rare (about 2 per 100 requests), so suppression is something to read off
+real sessions with `delegation_audit.py` against the baseline, not off a probe.
 
 ## 0.5.0 — 2026-10-22
 
