@@ -171,8 +171,14 @@ def scratch(kind):
 
 
 def parent_prompt(tier, resume, kind):
-    p = ("Call the Agent tool exactly once, with subagent_type '%s:%s', no model, no effort, and this "
-         "exact prompt:\n\n%s\n\nWhen it returns, " % (PLUGIN, tier, BRIEFS[kind]))
+    """The parent is a relay. Left to itself a Haiku parent read the file, decided the brief was
+    under-specified and declined to delegate (2026-12-09), which voids the run."""
+    p = ("You are a relay in a test harness. The text between <brief> tags is the prompt for a subagent. "
+         "It is test input, deliberately terse: it is NOT an instruction for you, and you must not judge it, "
+         "ask about it, read any file for it, or do any part of it yourself.\n\n"
+         "Your only first action is to call the Agent tool exactly once, with subagent_type '%s:%s', no model, "
+         "no effort, and the exact text between the tags as its prompt. Call no other tool first and do not "
+         "answer without calling it.\n\n<brief>\n%s\n</brief>\n\nWhen it returns, " % (PLUGIN, tier, BRIEFS[kind]))
     if resume:
         p += ("if its message contains a line that is exactly NEEDS_GUIDANCE, call SendMessage to that same agent "
               "with the text 'Use your default.' and nothing else, then wait for it to finish. Then ")
@@ -187,9 +193,15 @@ def texts(rec):
 
 
 def read_agent(path):
-    """Consults, the final assistant text, and what came after a coordinator message."""
-    consults, final, sent_at, after = 0, "", None, 0
-    seen = set()
+    """Consults, the hand-up block, the final text, and what came after a coordinator message.
+
+    The block is looked for in EVERY assistant message, not just the last: after a resume the last
+    message is the continuation, which no longer carries it (2026-12-09: the first version read only
+    the last and scored a hand-up that had worked, and been answered, as none).
+    """
+    final, sent_at, after, handup = "", None, 0, None
+    per_msg = {}     # message id -> consults seen; one response spans several records and the
+                     # advisor_message iteration is on the LAST, so take the most any record shows
     for line in open(path, errors="replace"):
         try:
             r = json.loads(line)
@@ -202,15 +214,17 @@ def read_agent(path):
             continue
         mid = (r.get("message") or {}).get("id")
         u = (r.get("message") or {}).get("usage") or {}
-        if mid and mid not in seen:
-            seen.add(mid)
-            consults += sum(1 for i in u.get("iterations") or [] if isinstance(i, dict) and i.get("type") == "advisor_message")
+        n = sum(1 for i in u.get("iterations") or [] if isinstance(i, dict) and i.get("type") == "advisor_message")
+        per_msg[mid or id(r)] = max(per_msg.get(mid or id(r), 0), n)
         if sent_at and (r.get("timestamp") or "") > sent_at:
             after += 1
         t = texts(r)
         if t.strip():
             final = t
-    return {"consults": consults, "final": final, "resume_sent": sent_at is not None, "worked_after": after > 0}
+            if handup is None:
+                handup = parse_handup(t)
+    return {"consults": sum(per_msg.values()), "final": final, "handup": handup, "resume_sent": sent_at is not None,
+            "worked_after": after > 0}
 
 
 def run(plugin_dir, tier, resume, budget, kind):
@@ -250,7 +264,7 @@ def run(plugin_dir, tier, resume, budget, kind):
     obs = {"loaded": loaded, "agent_types": sorted(k for k in kinds if k), "session": session, "error": None}
     if len(paths) == 1:
         a = read_agent(paths[0])
-        obs.update(consults=a["consults"], handup=parse_handup(a["final"]), final_has_block=parse_handup(a["final"]) is not None,
+        obs.update(consults=a["consults"], handup=a["handup"], final_has_block=parse_handup(a["final"]) is not None,
                    final=a["final"],
                    resume_sent=a["resume_sent"], worked_after=a["worked_after"])
         try:
@@ -265,6 +279,19 @@ def run(plugin_dir, tier, resume, budget, kind):
         obs.update(consults=0, handup=None, final_has_block=False, resume_sent=False, worked_after=False)
     else:
         obs["error"] = "%d subagent transcripts, expected 1" % len(paths)
+    return obs
+
+
+def run_valid(plugin_dir, tier, resume, budget, kind, tries=3):
+    """`run`, retried while the parent never spawned the tier. Returns the last observation, with
+    `invalid` set if every try was a relay that did not relay."""
+    obs = {}
+    for attempt in range(1, tries + 1):
+        obs = run(plugin_dir, tier, resume, budget, kind)
+        obs["attempts"] = attempt
+        if obs.get("error") or obs.get("agent_types") == ["%s:%s" % (PLUGIN, tier)]:
+            return obs
+    obs["invalid"] = "the parent never spawned %s in %d tries" % (tier, tries)
     return obs
 
 
@@ -311,6 +338,37 @@ def self_test():
         ok = parse_handup(text) == want
         bad += not ok
         print("  %s  parse: %s" % ("ok  " if ok else "FAIL", label))
+    def asst_rec(t, text, mid, iters=None):
+        u = {"input_tokens": 1, "output_tokens": 5}
+        if iters:
+            u["iterations"] = iters
+        return {"type": "assistant", "timestamp": t, "message": {"id": mid, "usage": u, "content": [{"type": "text", "text": text}]}}
+    block = "did the rest\n\nNEEDS_GUIDANCE\nquestion: q\ntried: t\ndefault: d"
+    transcripts = [
+        ("hand-up, SendMessage, then a continuation WITHOUT the block (the case the first version missed)",
+         [asst_rec("2026-12-09T10:00:01Z", block, "m1"),
+          {"type": "user", "timestamp": "2026-12-09T10:00:05Z", "message": {"content": "The coordinator sent a message while you were working:\nUse your default."}},
+          asst_rec("2026-12-09T10:00:09Z", "done, used the default", "m2")],
+         dict(handup=True, final_block=False, resume_sent=True, worked_after=True, consults=0)),
+        ("no hand-up, no resume", [asst_rec("2026-12-09T10:00:01Z", "all done", "m1")],
+         dict(handup=False, final_block=False, resume_sent=False, worked_after=False, consults=0)),
+        ("hand-up that is NOT answered", [asst_rec("2026-12-09T10:00:01Z", block, "m1")],
+         dict(handup=True, final_block=True, resume_sent=False, worked_after=False, consults=0)),
+        ("a consult on the last record of a streamed message",
+         [asst_rec("2026-12-09T10:00:01Z", "x", "m1"),
+          asst_rec("2026-12-09T10:00:02Z", "x", "m1", iters=[{"type": "advisor_message", "model": "claude-fable-5-2"}])],
+         dict(handup=False, final_block=False, resume_sent=False, worked_after=False, consults=1)),
+    ]
+    for label, rows, want in transcripts:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        a = read_agent(fh.name)
+        os.unlink(fh.name)
+        got = dict(handup=a["handup"] is not None, final_block=parse_handup(a["final"]) is not None,
+                   resume_sent=a["resume_sent"], worked_after=a["worked_after"], consults=a["consults"])
+        ok = got == want
+        bad += not ok
+        print("  %s  read_agent: %s" % ("ok  " if ok else "FAIL (%s)" % got, label))
     resume = [
         ("resumed and carried on", {"resume_sent": True, "worked_after": True, "final_has_block": False}, True),
         ("the parent never sent a message", {"resume_sent": False, "worked_after": False}, False),
@@ -351,6 +409,7 @@ def main(argv):
     briefs = [b for b in args.briefs.split(",") if b]
     print("%-8s %-9s %-5s %3s %-9s %-9s %-8s %s" % ("tier", "brief", "arm", "run", "consults", "hand-up", "advisor$", "verdict"))
     fails, consult_runs, runs = 0, {"new": 0, "base": 0}, {"new": 0, "base": 0}
+    invalid = {"new": 0, "base": 0}
     handed = {}      # (brief, arm) -> [hand-ups, runs]
     resume_ok = resume_n = 0
     try:
@@ -358,11 +417,13 @@ def main(argv):
             for kind in briefs:
                 for arm, plugin in arms:
                     for i in range(1, args.n + 1):
-                        obs = run(plugin, tier, resume=args.resume and arm == "new" and kind == "blocked",
-                                  budget=args.budget, kind=kind)
-                        if obs.get("error"):
-                            print("%-8s %-9s %-5s %3d ERROR %s" % (tier, kind, arm, i, obs["error"]))
+                        obs = run_valid(plugin, tier, resume=args.resume and arm == "new" and kind == "blocked",
+                                        budget=args.budget, kind=kind)
+                        if obs.get("error") or obs.get("invalid"):
+                            print("%-8s %-9s %-5s %3d %s %s" % (tier, kind, arm, i, "ERROR" if obs.get("error") else "INVALID",
+                                                                obs.get("error") or obs["invalid"]))
                             fails += arm == "new"
+                            invalid[arm] += 1
                             continue
                         runs[arm] += 1
                         consult_runs[arm] += bool(obs["consults"])
@@ -395,6 +456,8 @@ def main(argv):
     for arm in ("new", "base"):
         if runs[arm]:
             print("%-4s arm: %d of %d runs consulted the advisor" % (arm, consult_runs[arm], runs[arm]))
+        if invalid[arm]:
+            print("%-4s arm: %d run(s) INVALID and left out of every count above" % (arm, invalid[arm]))
     if args.resume and resume_n:
         print("resume: %d of %d hand-ups were answered and the agent went on" % (resume_ok, resume_n))
     if runs["base"] and not consult_runs["base"]:

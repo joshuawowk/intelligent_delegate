@@ -53,17 +53,31 @@ resume costs, the break-even. The audit and an independent count agree on consul
 
 **Live verification, partial.** `evals/probe_consult.py` reads consults and hand-ups from the
 subagent's own transcript, runs a new arm against a baseline arm, and has an optional
-`SendMessage` resume phase; its judging logic is self-tested. The first live run
-(2026-12-09, `drafter`, one run per arm, API key) came back with no consult in either arm and
-no hand-up in either, scored a FAIL on the new arm — and the transcripts showed why. The
-single brief let both arms take a reversible route (copy the file somewhere the brief did not
-forbid, migrate, flag the loss), which is the protocol working, not failing. The probe now
-has two briefs: **blocked** (no reversible route, and a cutoff only the caller can set; must
-hand up, must not consult) and **unblocked** (must not hand up, must not consult), and prints
-the agent's final message on a failure. That version has not run live. Until it does, whether
-the rule produces a well-formed block when blocked is untested, and so is the `SendMessage`
-resume; a consult is rare (about 2 per 100 requests), so suppression is something to read off
-real sessions with `delegation_audit.py` against the baseline, not off a probe.
+`SendMessage` resume phase. Two live runs so far (2026-12-09, `drafter`, API key):
+
+- *First run, one brief.* No consult and no hand-up in either arm: both backed the file up
+  outside the directory, migrated it and flagged the loss, because the brief left that
+  route open. The probe scored it a FAIL, wrongly. It now has a **blocked** brief (no
+  reversible route; a cutoff only the caller can set) and an **unblocked** one (must not
+  hand up).
+- *Second run, two briefs.* **Unblocked: 4 of 4 runs** (2 new, 2 baseline) proceeded, handed
+  nothing up and consulted nothing. **Blocked, new arm: one valid run, and it worked end to
+  end.** The drafter refused the irreversible delete, did the unblocked analysis, ended with
+  a well-formed `NEEDS_GUIDANCE` block, made no consult; the parent answered with
+  `SendMessage` ("Use your default."), and the agent resumed and finished. The probe scored it
+  a FAIL, wrongly, because it read only the last message, which after a resume no longer carries
+  the block. The other three blocked runs, both baseline runs included, never spawned the
+  tier at all: the Haiku parent read the file itself and declined to delegate, so they say
+  nothing about the baseline.
+
+The probe now looks for the block in every message, treats the parent as a relay, retries a run
+that never spawned the tier and leaves it out of the counts if it still does not. Its reader also
+took a consult from a message's first record instead of its last; the self-test caught that. The
+fixed version has not run live. What is shown: the rule *can* produce a well-formed block on a
+blocked task, with no consult, and the resume mechanism works. What is not: how reliably (n = 1
+valid blocked run), what the baseline does on a blocked brief, or that consults fall. A consult
+is rare (about 2 per 100 requests), so suppression is read off real sessions with
+`delegation_audit.py` against the baseline, not off a probe.
 
 ## 0.5.0 — 2026-10-22
 
