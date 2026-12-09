@@ -220,6 +220,21 @@ preference: (1) **freeze, then brief** — commit and name the SHA ("review SKIL
 (2) **batch your edits** until the read-only stage returns; (3) a worktree, with the
 base-branch caveat above. Say in the brief which files are frozen and which are moving.
 
+**When an agent hands up a question.** The Sonnet and Haiku tiers are told not to call the
+session advisor (it is attached to every subagent and cannot be removed from one). A
+decision they cannot settle ends their return with a `NEEDS_GUIDANCE` block — `question`,
+`tried`, `default`. Answer in this order and stop at the first that works: (1) **from what
+you hold** — the conversation, the user's intent, the brief; most hand-ups end here, at
+two requests of yours plus a resume of the agent, about $0.35. (2) **From your own
+advisor**, only when an escalation predicate fires (an unstated invariant, an absence proof,
+security/money/deletion/migration/concurrency, two readings you cannot kill cheaply). It
+reads *your* context, about twice what the agent's would have been: escalate more than
+roughly four in ten hand-ups and this costs more than letting the agent consult directly.
+(3) No advisor and still undecided: take the agent's `default`, or ask the user if the
+choice is destructive. Reply with `SendMessage` to that agent, never a fresh `Agent` call.
+A second hand-up from one agent means it is the wrong tier: re-route to `builder` or
+`reviewer`. A Workflow stage cannot ask; see `references/guidance-handoff.md`.
+
 Script hygiene, because a dead script costs the whole run: `Date.now()`,
 `Math.random()` and argless `new Date()` **throw** (pass a timestamp in `args`).
 `agent()` returns `null` on skip or death — `.filter(Boolean)`.
@@ -387,7 +402,10 @@ behaviour looks wrong.
   `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` for scripted runs. Only the user can issue
   `/advisor off`; for a large cheap fan-out where cost predictability matters, ask.
   On `judge` or `reviewer`, a stronger second opinion is the point; on bulk clerical work
-  it is cost inversion.
+  it is cost inversion. So the five tiers below the orchestrator are told to hand a
+  question up instead of consulting (see "When an agent hands up a question"). That is a
+  prompt rule, not a control: the advisor stays attached, and `scripts/delegation_audit.py`
+  itemises each consult so you can see whether the rule holds.
 
 ## Fable
 
@@ -452,6 +470,8 @@ concluding a tier "cannot do MCP": `references/model-selection.md` → "Reaching
     context. A Workflow returns one result.
 20. **Switching `/model` mid-orchestration to save money.** It rebuilds the cache; on the
     5.5 models `/effort` does not.
+21. **Sending every hand-up to your own advisor.** It reads your whole context, about twice
+    what the agent's direct consult would. Answer from what you hold; escalate on a predicate.
 
 ## References
 
@@ -461,5 +481,7 @@ concluding a tier "cannot do MCP": `references/model-selection.md` → "Reaching
   break-evens, the 100K cliff, platform features checked 2026-10-22, how to set each knob.
 - `references/workflow-patterns.md` — barrier decision, named fan-out shapes, per-stage
   tiering, what a fan-out costs the orchestrator.
+- `references/guidance-handoff.md` — the `NEEDS_GUIDANCE` protocol, what a hand-up costs
+  against a direct advisor consult, the break-even, Workflows, and what is not enforced.
 - `references/agent-catalog.md` — every `subagent_type` with its model, effort, tool
   surface, model-resolution order, and use/don't-use lines.

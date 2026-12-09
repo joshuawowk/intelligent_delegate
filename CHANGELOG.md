@@ -11,6 +11,85 @@ synced copy stayed at its 2026-10-09 state through every later merge. With no `v
 the commit SHA is the version, so each merge to `main` ships. Headings here name releases;
 `claude plugin validate --strict` now warns on the missing field by design.
 
+## Unreleased — hand questions up, not to the advisor
+
+Sonnet agents consulted the session advisor, which was Fable, in 41% of their runs. The
+advisor is attached to every subagent and nothing in a definition can remove it, so the
+consult was the agent's own call and it cost about $1.30 each: about as much as the agent's
+own work on `drafter` (`evals/facts-2026-12-09.md`).
+
+**Changed**:
+
+- `worker`, `drafter`, `inspector`, `mechanical`, `scout`: "Stuck? Ask your caller, not the
+  advisor". The tier does not call the advisor; on a decision the repo cannot settle it
+  finishes what is unblocked and ends with a `NEEDS_GUIDANCE` block (`question`, `tried`,
+  `default`). The old closing line, "If you consult an advisor, do it *before* your final
+  message", is gone from them. `builder`, `reviewer` and `judge` are unchanged: they run at
+  the orchestrator's tier or above, so a hand-up buys nothing.
+- `SKILL.md` → "When an agent hands up a question": answer from what you hold, then from
+  your own advisor only when an escalation predicate fires, then the agent's `default`;
+  always `SendMessage` the same agent; a second hand-up means the wrong tier. New anti-pattern
+  21. Full reasoning, the cost table and the break-even in
+  `references/guidance-handoff.md`: the chain is cheaper than a direct consult only while
+  the orchestrator escalates fewer than about four hand-ups in ten, because its advisor
+  reads about twice the context the agent's would.
+
+**Fixed**:
+
+- `scripts/delegation_audit.py` counted a message's usage from its **first** record. The
+  final `output_tokens` and any advisor consult arrive on the **last**: in the measured
+  sessions 2,414 messages had a different output count and 134 hid a consult. The last
+  record now wins.
+- The audit never itemised advisor consults, and its docstring said the transcript could not.
+  `usage.iterations[]` entries of type `advisor_message` carry them. They are now priced
+  at the advisor's rates, shown per agent, included in the total and the orchestrator
+  share, and raised as `advisor-consults` and, for a Sonnet or Haiku tier that made one,
+  `subagent-consulted-advisor`. Without them a Fable-advised session read about a third low.
+  Fable 5.2 and Fable 5 added to `PRICES`.
+
+**Measured** (`evals/facts-2026-12-09.md`): per-tier consult rate and cost, wake-up and
+resume costs, the break-even. The audit and an independent count agree on consults for
+`drafter`, `inspector`, `worker`, `builder` and `reviewer` (207, 41, 37, 117, 61).
+
+**Live verification, partial.** `evals/probe_consult.py` reads consults and hand-ups from the
+subagent's own transcript, runs a new arm against a baseline arm, and has an optional
+`SendMessage` resume phase. Two live runs so far (2026-12-09, `drafter`, API key):
+
+- *First run, one brief.* No consult and no hand-up in either arm: both backed the file up
+  outside the directory, migrated it and flagged the loss, because the brief left that
+  route open. The probe scored it a FAIL, wrongly. It now has a **blocked** brief (no
+  reversible route; a cutoff only the caller can set) and an **unblocked** one (must not
+  hand up).
+- *Second run, two briefs.* **Unblocked: 4 of 4 runs** (2 new, 2 baseline) proceeded, handed
+  nothing up and consulted nothing. **Blocked, new arm: one valid run, and it worked end to
+  end.** The drafter refused the irreversible delete, did the unblocked analysis, ended with
+  a well-formed `NEEDS_GUIDANCE` block, made no consult; the parent answered with
+  `SendMessage` ("Use your default."), and the agent resumed and finished. The probe scored it
+  a FAIL, wrongly, because it read only the last message, which after a resume no longer carries
+  the block. The other three blocked runs, both baseline runs included, never spawned the
+  tier at all: the Haiku parent read the file itself and declined to delegate, so they say
+  nothing about the baseline.
+
+The probe now looks for the block in every message, treats the parent as a relay, retries a run
+that never spawned the tier and leaves it out of the counts if it still does not. Its reader also
+took a consult from a message's first record instead of its last; the self-test caught that.
+
+- *Third run, the fixed probe, blocked brief only.* **New arm: 2 of 2 handed up** a well-formed
+  block, made no consult, and were resumed by `SendMessage` ("Use your default.") and finished.
+  **Baseline: 2 of 2 also stopped**: neither guessed a cutoff, deleted anything or consulted;
+  both set out the same cutoff table in prose and ended "tell me the cutoff". So on this brief
+  the rule changes the **form** of the stop, not the decision to stop: a block with a stated
+  `default`, which the audit can count and a one-line reply can answer, in place of a free-text
+  question.
+
+What is shown: the rule produces a well-formed block when blocked, stays quiet when not (4 of
+4), and the resume works (3 of 3). What is not: that it **reduces consults**. Neither arm
+consulted in 8 valid runs of about three requests each, and consults are rare (about 2 per 100
+requests; the 41% of Sonnet agents that consulted ran about 47 requests each), so a short probe
+cannot show it. Suppression is read off real sessions with `delegation_audit.py` against the
+baseline in `evals/facts-2026-12-09.md`, or off a probe built on a long task; the latter costs
+real money (a baseline consult is about $1.30, and a long drafter run about $1.50).
+
 ## 0.5.0 — 2026-10-22
 
 0.4.0 tiered subagents correctly in the first real sessions audited after it shipped, and
